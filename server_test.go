@@ -1,11 +1,15 @@
 package main
 
 import (
+	"html"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -153,6 +157,131 @@ func TestRedirectPicksFirstAlphabetically(t *testing.T) {
 	}
 }
 
+func TestRedirectWithRelativeRootDir(t *testing.T) {
+	parent := t.TempDir()
+	writeFiles(t, parent, map[string]string{"docs/sub/a.md": "# A"})
+	t.Chdir(parent)
+
+	for _, rootDir := range []string{"./docs", "docs", "docs/", "./docs/../docs"} {
+		for _, p := range []string{"/", "/sub", "/sub/"} {
+			h := handler.New(rootDir, templateFS, staticFS)
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest("GET", p, nil))
+			if loc := rec.Header().Get("Location"); loc != "/sub/a.md" {
+				t.Errorf("root %s, path %s: expected redirect to /sub/a.md, got %q", rootDir, p, loc)
+			}
+		}
+	}
+}
+
+// specialNames are file names that need escaping in URLs
+var specialNames = []string{"b#1.md", "b?x=1.md", "100%.md", "a%23b.md", "my notes.md", "a&b.md", "日本語.md"}
+
+func TestRedirectEscapesFileName(t *testing.T) {
+	for _, name := range specialNames {
+		t.Run(name, func(t *testing.T) {
+			tmpDir := t.TempDir()
+			writeFiles(t, tmpDir, map[string]string{"q/" + name: "PAGE_BODY"})
+
+			h := handler.New(tmpDir, templateFS, staticFS)
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest("GET", "/q", nil))
+			loc, err := url.Parse(rec.Header().Get("Location"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := "/q/" + name; loc.Path != want || loc.RawQuery != "" || loc.Fragment != "" {
+				t.Fatalf("expected redirect to path %q, got %q", want, rec.Header().Get("Location"))
+			}
+			if body := getBody(t, tmpDir, loc.EscapedPath()); !strings.Contains(body, "PAGE_BODY") {
+				t.Error("redirect target should serve the file")
+			}
+		})
+	}
+}
+
+var hrefPattern = regexp.MustCompile(`<a href="([^"]*)"`)
+
+// linkPaths returns the decoded paths of the links in the HTML
+func linkPaths(t *testing.T, body string) []string {
+	t.Helper()
+	var paths []string
+	for _, m := range hrefPattern.FindAllStringSubmatch(body, -1) {
+		u, err := url.Parse(html.UnescapeString(m[1]))
+		if err != nil {
+			t.Errorf("invalid link %q: %v", m[1], err)
+			continue
+		}
+		if u.RawQuery != "" || u.Fragment != "" {
+			t.Errorf("link %q should only have a path", m[1])
+		}
+		paths = append(paths, u.Path)
+	}
+	return paths
+}
+
+func TestSidebarLinksEscapeFileName(t *testing.T) {
+	for _, name := range specialNames {
+		t.Run(name, func(t *testing.T) {
+			tmpDir := t.TempDir()
+			runGit(t, tmpDir, "init", "-b", "main")
+			writeFiles(t, tmpDir, map[string]string{"README.md": "# README"})
+			runGit(t, tmpDir, "add", ".")
+			runGit(t, tmpDir, "commit", "-m", "initial")
+			runGit(t, tmpDir, "checkout", "-b", "feature")
+			writeFiles(t, tmpDir, map[string]string{"q/" + name: "# Page"})
+
+			// Uncommitted list and file tree
+			want := "/q/" + name
+			body := getBody(t, tmpDir, "/")
+			if got := linkPaths(t, body); !slices.Equal(got, []string{want, want, "/README.md"}) {
+				t.Errorf("uncommitted: unexpected links %q", got)
+			}
+
+			// Branch list and file tree
+			runGit(t, tmpDir, "add", ".")
+			runGit(t, tmpDir, "commit", "-m", "add page")
+			body = getBody(t, tmpDir, "/")
+			if got := linkPaths(t, body); !slices.Equal(got, []string{want, want, "/README.md"}) {
+				t.Errorf("branch: unexpected links %q", got)
+			}
+		})
+	}
+}
+
+func TestCurrentPathMatchesSidebarLink(t *testing.T) {
+	tmpDir := t.TempDir()
+	writeFiles(t, tmpDir, map[string]string{
+		"index.md":      "# Index",
+		"README.md":     "# README",
+		"sub/README.md": "# Sub",
+		"sub/日本語.md":    "# Japanese",
+		"sub/a&b#1.md":  "# Special",
+	})
+
+	tests := []struct{ path, want string }{
+		{"/", "index.md"},
+		{"/README.md", "README.md"},
+		{"/sub", "sub/README.md"},
+		{"/sub/", "sub/README.md"},
+		{"/sub/README.md", "sub/README.md"},
+		{"/sub/%E6%97%A5%E6%9C%AC%E8%AA%9E.md", "sub/日本語.md"},
+		{"/sub/a&b%231.md", "sub/a&b#1.md"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.path, func(t *testing.T) {
+			body := getBody(t, tmpDir, tt.path)
+			want := html.EscapeString(tt.want)
+			if !strings.Contains(body, `data-current-path="`+want+`"`) {
+				t.Errorf("page should have %q as the current path", tt.want)
+			}
+			if n := strings.Count(body, `data-path="`+want+`"`); n != 1 {
+				t.Errorf("expected one sidebar link for %q, got %d", tt.want, n)
+			}
+		})
+	}
+}
+
 func TestNoMarkdownShowsError(t *testing.T) {
 	tmpDir := t.TempDir()
 
@@ -274,7 +403,7 @@ func TestGitChanges(t *testing.T) {
 	// Paths are relative to the served directory
 	body = getBody(t, filepath.Join(tmpDir, "docs"), "/draft.md")
 	branch = sidebarSection(body, "<h2>Changed in feature</h2>")
-	if !strings.Contains(branch, `<a href="/draft.md"><span class="status status-A">A</span>draft.md</a>`) {
+	if !strings.Contains(branch, `<a href="/draft.md" data-path="draft.md"><span class="status status-A">A</span>draft.md</a>`) {
 		t.Error("branch list should contain draft.md relative to the served directory")
 	}
 	if strings.Contains(branch, "stable.md") {
