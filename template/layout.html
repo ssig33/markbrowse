@@ -11,7 +11,7 @@
 </head>
 <body>
     <div class="container">
-        <aside class="sidebar">
+        <aside class="sidebar" data-current-path="{{.CurrentPath}}">
             {{if .Git.Uncommitted}}
                 <section class="changes">
                     <h2>Uncommitted</h2>
@@ -55,7 +55,7 @@
 
 {{define "changedFile"}}
     <div class="file">
-        <a href="/{{.Path}}"><span class="status status-{{.Status}}">{{.Status}}</span>{{.Path}}</a>
+        <a href="{{fileURL .Path}}" data-path="{{.Path}}"><span class="status status-{{.Status}}">{{.Status}}</span>{{.Path}}</a>
     </div>
 {{end}}
 
@@ -71,7 +71,7 @@
         </details>
     {{else}}
         <div class="file">
-            <a href="/{{.Path}}">📄 {{.Name}}</a>
+            <a href="{{fileURL .Path}}" data-path="{{.Path}}">📄 {{.Name}}</a>
         </div>
     {{end}}
 {{end}}

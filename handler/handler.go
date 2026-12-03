@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"mime"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -44,7 +45,7 @@ type PageData struct {
 
 // New creates a new handler
 func New(rootDir string, templateFS, staticFS embed.FS) *Handler {
-	tmpl, err := template.ParseFS(templateFS, "template/layout.html")
+	tmpl, err := template.New("layout.html").Funcs(template.FuncMap{"fileURL": fileURL}).ParseFS(templateFS, "template/layout.html")
 	if err != nil {
 		panic(fmt.Sprintf("Failed to parse template: %v", err))
 	}
@@ -91,17 +92,18 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		indexPath := filepath.Join(filePath, "index.md")
 		if _, err := os.Stat(indexPath); err == nil {
 			filePath = indexPath
+			urlPath = path.Join(urlPath, "index.md")
 		} else {
 			readmePath := filepath.Join(filePath, "README.md")
 			if _, err := os.Stat(readmePath); err == nil {
 				filePath = readmePath
+				urlPath = path.Join(urlPath, "README.md")
 			} else {
 				// No index file found, redirect to first available markdown
-				dirPrefix := strings.TrimPrefix(filePath, h.rootDir)
-				dirPrefix = strings.TrimPrefix(dirPrefix, string(filepath.Separator))
+				dirPrefix := strings.TrimPrefix(urlPath, "/")
 				localFiles := h.getFileListRecursive(filePath, dirPrefix)
 				if first := findFirstMarkdown(localFiles); first != "" {
-					http.Redirect(w, r, "/"+first, http.StatusFound)
+					http.Redirect(w, r, fileURL(first), http.StatusFound)
 					return
 				}
 				h.renderError(w, http.StatusNotFound, "No markdown files found in this directory")
@@ -217,6 +219,11 @@ func (h *Handler) getFileListRecursive(dir, prefix string) []FileInfo {
 	})
 
 	return files
+}
+
+// fileURL returns the escaped URL of a file path relative to the root directory
+func fileURL(filePath string) string {
+	return (&url.URL{Path: "/" + filePath}).EscapedPath()
 }
 
 // findFirstMarkdown returns the path of the first markdown file in the tree

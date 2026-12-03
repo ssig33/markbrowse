@@ -75,15 +75,14 @@ function initializeMermaid() {
 }
 
 function highlightCurrentFile() {
-    // Get current path from URL
-    const currentPath = window.location.pathname.replace(/^\//, '');
+    // Get the path of the displayed file from the server
+    const currentPath = document.querySelector('.sidebar').dataset.currentPath;
     
     // Find all file links in sidebar
     const fileLinks = document.querySelectorAll('.file a');
     
     fileLinks.forEach(link => {
-        const linkPath = link.getAttribute('href').replace(/^\//, '');
-        if (linkPath === currentPath) {
+        if (link.dataset.path === currentPath) {
             link.classList.add('current');
             
             // Expand parent directories
