@@ -169,7 +169,7 @@ func parsePorcelain(out, prefix string) []ChangedFile {
 
 // appendChangedFile appends the file if it is an existing markdown file
 func (h *Handler) appendChangedFile(files []ChangedFile, path, status string) []ChangedFile {
-	if !strings.HasSuffix(path, ".md") {
+	if !isMarkdown(path) {
 		return files
 	}
 	if _, err := os.Stat(filepath.Join(h.rootDir, filepath.FromSlash(path))); err != nil {

@@ -14,4 +14,4 @@
     - The starting point of the branch is guessed as the newest commit shared with any other branch, so a branch stacked on another branch only lists its own changes
     - Branches ahead of the current commit are treated as descendants and ignored
 - index.md or README.md is displayed as the directory index
-- Includes extremely minimal, basic tests
+- Tests cover the HTTP behavior through `ServeHTTP` (`server_test.go`) and internal helpers (`handler/handler_test.go`); CI runs `gofmt`, `go vet` and `go test`

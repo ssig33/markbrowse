@@ -452,3 +452,56 @@ func TestReadmeStillPreferred(t *testing.T) {
 		t.Fatalf("expected 200 when README.md exists, got %d", rec.Code)
 	}
 }
+
+func TestStaticDirectoryInRoot(t *testing.T) {
+	tmpDir := t.TempDir()
+	writeFiles(t, tmpDir, map[string]string{"static/a.md": "STATIC_DIR_BODY"})
+
+	body := getBody(t, tmpDir, "/static/a.md")
+	if !strings.Contains(body, "STATIC_DIR_BODY") {
+		t.Error("markdown under static/ in the root directory should be served")
+	}
+	if !slices.Contains(linkPaths(t, body), "/static/a.md") {
+		t.Error("markdown under static/ should be listed in the sidebar")
+	}
+	if code := getStatus(tmpDir, "/static/missing.css"); code != http.StatusNotFound {
+		t.Errorf("expected 404 for a missing asset, got %d", code)
+	}
+}
+
+func TestUppercaseExtensionServed(t *testing.T) {
+	tmpDir := t.TempDir()
+	writeFiles(t, tmpDir, map[string]string{"NOTES.MD": "UPPER_BODY"})
+
+	body := getBody(t, tmpDir, "/NOTES.MD")
+	if !strings.Contains(body, "UPPER_BODY") {
+		t.Error("markdown with an upper-case extension should be served")
+	}
+	if !slices.Contains(linkPaths(t, body), "/NOTES.MD") {
+		t.Error("markdown with an upper-case extension should be listed in the sidebar")
+	}
+}
+
+func TestGitignoreChangesApplyWithoutRestart(t *testing.T) {
+	tmpDir := t.TempDir()
+	writeFiles(t, tmpDir, map[string]string{"README.md": "# README", "draft.md": "# Draft"})
+	h := handler.New(tmpDir, templateFS, staticFS)
+
+	sidebar := func() []string {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest("GET", "/", nil))
+		return linkPaths(t, rec.Body.String())
+	}
+
+	if !slices.Contains(sidebar(), "/draft.md") {
+		t.Fatal("draft.md should be listed before .gitignore exists")
+	}
+	writeFiles(t, tmpDir, map[string]string{".gitignore": "draft.md\n"})
+	if slices.Contains(sidebar(), "/draft.md") {
+		t.Error("draft.md should be hidden after adding it to .gitignore")
+	}
+	writeFiles(t, tmpDir, map[string]string{".gitignore": ""})
+	if !slices.Contains(sidebar(), "/draft.md") {
+		t.Error("draft.md should be listed again after removing it from .gitignore")
+	}
+}
