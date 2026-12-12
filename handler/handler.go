@@ -23,7 +23,6 @@ type Handler struct {
 	templateFS embed.FS
 	staticFS   embed.FS
 	template   *template.Template
-	gitignore  *gitignore.GitIgnore
 }
 
 // FileInfo represents a file in the sidebar
@@ -50,19 +49,11 @@ func New(rootDir string, templateFS, staticFS embed.FS) *Handler {
 		panic(fmt.Sprintf("Failed to parse template: %v", err))
 	}
 
-	// Load .gitignore if it exists
-	var gi *gitignore.GitIgnore
-	gitignorePath := filepath.Join(rootDir, ".gitignore")
-	if _, err := os.Stat(gitignorePath); err == nil {
-		gi, _ = gitignore.CompileIgnoreFile(gitignorePath)
-	}
-
 	return &Handler{
 		rootDir:    rootDir,
 		templateFS: templateFS,
 		staticFS:   staticFS,
 		template:   tmpl,
-		gitignore:  gi,
 	}
 }
 
@@ -71,9 +62,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Clean the path so that ".." cannot escape the root directory
 	urlPath := path.Clean("/" + r.URL.Path)
 
-	// Handle static files
-	if strings.HasPrefix(urlPath, "/static/") {
-		h.serveStatic(w, r, urlPath)
+	// Serve embedded assets; other paths under /static/ are files in the root directory
+	if strings.HasPrefix(urlPath, "/static/") && h.serveStatic(w, urlPath) {
 		return
 	}
 
@@ -101,7 +91,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			} else {
 				// No index file found, redirect to first available markdown
 				dirPrefix := strings.TrimPrefix(urlPath, "/")
-				localFiles := h.getFileListRecursive(filePath, dirPrefix)
+				localFiles := h.getFileListRecursive(h.loadGitignore(), filePath, dirPrefix)
 				if first := findFirstMarkdown(localFiles); first != "" {
 					http.Redirect(w, r, fileURL(first), http.StatusFound)
 					return
@@ -113,7 +103,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Only serve .md files
-	if !strings.HasSuffix(filePath, ".md") {
+	if !isMarkdown(filePath) {
 		http.NotFound(w, r)
 		return
 	}
@@ -144,15 +134,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// serveStatic serves static files from embedded FS
-func (h *Handler) serveStatic(w http.ResponseWriter, r *http.Request, urlPath string) {
+// serveStatic serves the file from embedded FS and reports whether it exists
+func (h *Handler) serveStatic(w http.ResponseWriter, urlPath string) bool {
 	staticPath := strings.TrimPrefix(urlPath, "/")
 
-	// Read from embedded FS
 	content, err := fs.ReadFile(h.staticFS, staticPath)
 	if err != nil {
-		http.NotFound(w, r)
-		return
+		return false
 	}
 
 	if contentType := mime.TypeByExtension(path.Ext(staticPath)); contentType != "" {
@@ -160,15 +148,30 @@ func (h *Handler) serveStatic(w http.ResponseWriter, r *http.Request, urlPath st
 	}
 
 	w.Write(content)
+	return true
+}
+
+// isMarkdown reports whether the file name has the .md extension in any case
+func isMarkdown(name string) bool {
+	return strings.EqualFold(filepath.Ext(name), ".md")
+}
+
+// loadGitignore reads the root .gitignore on every call so that edits apply without a restart
+func (h *Handler) loadGitignore() *gitignore.GitIgnore {
+	gi, err := gitignore.CompileIgnoreFile(filepath.Join(h.rootDir, ".gitignore"))
+	if err != nil {
+		return nil
+	}
+	return gi
 }
 
 // getFileList recursively gets markdown files
 func (h *Handler) getFileList() []FileInfo {
-	return h.getFileListRecursive(h.rootDir, "")
+	return h.getFileListRecursive(h.loadGitignore(), h.rootDir, "")
 }
 
 // getFileListRecursive recursively builds the file tree
-func (h *Handler) getFileListRecursive(dir, prefix string) []FileInfo {
+func (h *Handler) getFileListRecursive(gi *gitignore.GitIgnore, dir, prefix string) []FileInfo {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil
@@ -187,12 +190,12 @@ func (h *Handler) getFileListRecursive(dir, prefix string) []FileInfo {
 		urlPath := path.Join(prefix, name)
 
 		// Skip files/directories matching .gitignore patterns
-		if h.gitignore != nil && h.gitignore.MatchesPath(urlPath) {
+		if gi != nil && gi.MatchesPath(urlPath) {
 			continue
 		}
 
 		if entry.IsDir() {
-			children := h.getFileListRecursive(fullPath, urlPath)
+			children := h.getFileListRecursive(gi, fullPath, urlPath)
 			if len(children) > 0 { // Only include directories with markdown files
 				files = append(files, FileInfo{
 					Name:     name,
@@ -201,7 +204,7 @@ func (h *Handler) getFileListRecursive(dir, prefix string) []FileInfo {
 					Children: children,
 				})
 			}
-		} else if strings.HasSuffix(name, ".md") {
+		} else if isMarkdown(name) {
 			files = append(files, FileInfo{
 				Name:  name,
 				Path:  urlPath,

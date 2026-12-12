@@ -94,8 +94,8 @@ func TestGetFileListRecursive(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			h := &Handler{rootDir: tmpDir, gitignore: tt.gitignore}
-			if got := names(h.getFileList()); !reflect.DeepEqual(got, tt.want) {
+			h := &Handler{rootDir: tmpDir}
+			if got := names(h.getFileListRecursive(tt.gitignore, tmpDir, "")); !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("expected %v, got %v", tt.want, got)
 			}
 		})
@@ -141,5 +141,24 @@ func TestParsePorcelain(t *testing.T) {
 				t.Errorf("expected %v, got %v", tt.want, got)
 			}
 		})
+	}
+}
+
+func TestIsMarkdown(t *testing.T) {
+	tests := map[string]bool{
+		"a.md":          true,
+		"README.MD":     true,
+		"Notes.Md":      true,
+		"docs/guide.md": true,
+		"notes.txt":     false,
+		"a.md.txt":      false,
+		"md":            false,
+		"a.markdown":    false,
+		".md/notes.txt": false,
+	}
+	for name, want := range tests {
+		if got := isMarkdown(name); got != want {
+			t.Errorf("isMarkdown(%q) = %v, want %v", name, got, want)
+		}
 	}
 }
